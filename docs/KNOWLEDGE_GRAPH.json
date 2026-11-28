@@ -1,0 +1,48 @@
+{
+  "project": "IronSight",
+  "version": "1.0.0",
+  "license": "MIT",
+  "languages": ["C17", "C++23"],
+  "external_dependencies": [],
+  "targets": [
+    { "name": "ironsight_core", "type": "static_library", "role": "Hardware discovery, sensor engine, TSDB, diagnostics, benchmarks, remote server, plugins" },
+    { "name": "IronSight", "type": "win32_gui", "role": "Classic native Win32 + ComCtl32 + GDI+ desktop application (892 KB portable)" },
+    { "name": "ironsight-cli", "type": "cli", "role": "Headless telemetry, benchmark runner, report exporter, and Prometheus server" },
+    { "name": "sample_plugin", "type": "shared_library", "role": "Reference C ABI v1 native sensor plugin" },
+    { "name": "ironsight_tests", "type": "test_runner", "role": "10-suite automated unit and hardware integration verification harness" }
+  ],
+  "modules": {
+    "hardware_c17": ["src/hardware/hw_lowlevel.c", "src/security/security_info.c"],
+    "providers": [
+      "src/cpu/cpu_monitor.cpp",
+      "src/gpu/gpu_monitor.cpp",
+      "src/memory/memory_monitor.cpp",
+      "src/storage/storage_monitor.cpp",
+      "src/motherboard/motherboard_monitor.cpp",
+      "src/battery/battery_monitor.cpp",
+      "src/network/network_monitor.cpp",
+      "src/processes/process_monitor.cpp",
+      "src/gaming/gaming_monitor.cpp"
+    ],
+    "engines": [
+      "src/sensors/sensor_engine.cpp",
+      "src/history/tsdb.cpp",
+      "src/diagnostics/diagnostics_engine.cpp",
+      "src/intelligence/intelligence_engine.cpp",
+      "src/alerts/alert_engine.cpp",
+      "src/benchmarks/benchmark_engine.cpp",
+      "src/remote/remote_server.cpp",
+      "src/plugins/plugin_manager.cpp",
+      "src/configuration/config.cpp",
+      "src/core/coordinator.cpp"
+    ],
+    "ui_classic_win32": [
+      "src/ui/classic_toolbar.cpp",
+      "src/ui/classic_window.cpp",
+      "src/ui/overlay_window.cpp",
+      "src/app/main_gui.cpp"
+    ]
+  },
+  "views": 5,
+  "test_suites": 10
+}

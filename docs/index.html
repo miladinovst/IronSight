@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IronSight - Native Open-Source Hardware Monitor, Diagnostics &amp; Benchmarks for Windows</title>
+  <meta name="description" content="IronSight is an ultra-lightweight (~1.0 MB), zero-dependency native C17/C++23 hardware monitor, diagnostics engine, and benchmark suite for Windows 10 &amp; 11.">
+  <link rel="icon" type="image/x-icon" href="assets/ironsight.ico">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #ffffff;
+      color: #1f2328;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    a { color: #0969da; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .page { width: 100%; margin: 0; background: #ffffff; }
+
+    .header {
+      background: #ffffff;
+      border-bottom: 1px solid #d8dee4;
+      padding: 18px 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { width: 44px; height: 44px; display: block; }
+    .brand h1 { margin: 0; font-size: 24px; font-weight: 700; color: #0f172a; }
+    .brand .tagline { margin: 2px 0 0; font-size: 13px; color: #57606a; }
+    .version-badge {
+      display: inline-block;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 3px;
+      vertical-align: middle;
+      margin-left: 6px;
+    }
+
+    .nav {
+      background: #fafbfc;
+      border-bottom: 1px solid #d8dee4;
+      padding: 9px 36px;
+      font-size: 13px;
+    }
+    .nav a { margin-right: 18px; font-weight: 600; color: #24292f; }
+    .nav a:hover { color: #0969da; }
+
+    .content { padding: 24px 36px 40px; max-width: 1240px; }
+    @media (max-width: 640px) {
+      .header, .nav, .content, .footer { padding-left: 16px; padding-right: 16px; }
+    }
+
+    h2 {
+      font-size: 18px;
+      margin: 30px 0 12px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid #e5e8ec;
+      color: #0f172a;
+    }
+    h2:first-child { margin-top: 0; }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 28px;
+      align-items: start;
+      margin-bottom: 24px;
+    }
+    @media (max-width: 860px) { .hero-grid { grid-template-columns: 1fr; } }
+
+    .download-box {
+      background: #ffffff;
+      border: 1px solid #b6d7bf;
+      border-radius: 6px;
+      padding: 16px 18px;
+    }
+    .download-box h3 { margin: 0 0 10px; font-size: 15px; color: #14532d; }
+    .btn-download {
+      display: block;
+      text-align: center;
+      background: #238636;
+      border: 1px solid #1e7330;
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 14px;
+      padding: 10px 14px;
+      border-radius: 4px;
+      margin-bottom: 10px;
+    }
+    .btn-download:hover { background: #1f7a31; text-decoration: none; }
+    .dl-list { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+    .dl-list li { padding: 5px 0; border-top: 1px solid #eef2f5; }
+    .dl-list li:first-child { border-top: none; }
+    .dl-meta { color: #57606a; font-size: 12px; }
+
+    .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .pill {
+      display: inline-block;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 4px;
+    }
+
+    .screenshot-wrap { margin: 18px 0 8px; }
+    .screenshot-wrap img {
+      max-width: 100%;
+      width: 960px;
+      height: auto;
+      border: 1px solid #d0d7de;
+      border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+      display: block;
+    }
+    .caption { margin-top: 8px; font-size: 12px; color: #57606a; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 14px;
+    }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+    .card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 14px 16px;
+    }
+    .card h3 { margin: 0 0 6px; font-size: 14px; color: #0f172a; }
+    .card p { margin: 0; font-size: 13px; color: #475569; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      margin: 12px 0;
+    }
+    th, td {
+      border: 1px solid #d8dee4;
+      padding: 8px 11px;
+      text-align: left;
+    }
+    th { background: #f6f8fa; font-weight: 600; color: #1f2328; }
+    code {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12.5px;
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+    pre {
+      background: #0d1117;
+      color: #e6edf3;
+      padding: 14px 16px;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .footer {
+      border-top: 1px solid #d8dee4;
+      background: #fafbfc;
+      padding: 18px 36px;
+      font-size: 12px;
+      color: #57606a;
+    }
+  </style>
+</head>
+<body>
+<div class="page">
+  <header class="header">
+    <div class="brand">
+      <img src="assets/ironsight.svg" alt="IronSight Logo">
+      <div>
+        <h1>IronSight <span class="version-badge">v1.0.0</span></h1>
+        <p class="tagline">Native C17 / C++23 Hardware Monitor, Diagnostics Suite &amp; Benchmarking Engine for Windows</p>
+      </div>
+    </div>
+    <div>
+      <a href="https://github.com/miladinovst/IronSight">GitHub Repository</a> &middot;
+      <a href="https://github.com/miladinovst/IronSight/releases/latest">Releases</a> &middot;
+      <a href="https://github.com/miladinovst/IronSight/issues">Issues</a>
+    </div>
+  </header>
+
+  <nav class="nav">
+    <a href="#overview">Overview</a>
+    <a href="#features">Features</a>
+    <a href="#benchmarks">Measured Footprint</a>
+    <a href="#subsystems">Subsystems</a>
+    <a href="#cli">CLI &amp; Build</a>
+    <a href="#security">Security</a>
+  </nav>
+
+  <main class="content">
+    <section id="overview" class="hero-grid">
+      <div>
+        <h2>Classic, Fast, Zero-Bloat Alternative to HWiNFO, CPU-Z, GPU-Z &amp; CrystalDiskInfo</h2>
+        <p>
+          <strong>IronSight</strong> is an open-source, MIT-licensed desktop utility built from the ground up in
+          <strong>native C17 and C++23</strong> using <strong>classic Win32 Common Controls (<code>SysTreeView32</code>, <code>SysListView32</code>, Menu Bar, GDI+ Icon Toolbar, and Status Bar)</strong> &mdash;
+          with <strong>zero Electron, zero Chromium, zero Qt, zero .NET, and zero modern web-app clutter</strong>.
+        </p>
+        <p>
+          Inspect your entire PC in one glance, read SMBIOS DIMM &amp; BIOS tables, check NVMe SMART wear &amp; TBW,
+          monitor multi-GPU NVML/PDH telemetry, manage processes, track anti-cheat-safe FPS, and run native CPU/Memory/Storage/GPU
+          benchmarks inside a single <strong>892 KB portable executable</strong> running at <strong>0.11% CPU</strong>.
+        </p>
+        <div class="pills">
+          <span class="pill">892 KB Portable EXE</span>
+          <span class="pill">0.11% Active CPU</span>
+          <span class="pill">Classic Win32 UI</span>
+          <span class="pill">Zero Admin Required</span>
+          <span class="pill">100% Offline &amp; Zero Telemetry</span>
+          <span class="pill">MIT License</span>
+        </div>
+      </div>
+
+      <aside class="download-box">
+        <h3>Download IronSight v1.0.0</h3>
+        <a class="btn-download" href="https://github.com/miladinovst/IronSight/releases/latest">
+          Download Windows x64 Release
+        </a>
+        <ul class="dl-list">
+          <li><strong>Portable ZIP</strong>: <code>IronSight-1.0.0-win64.zip</code><br><span class="dl-meta">IronSight.exe (~1.0 MB) + ironsight-cli.exe + install.ps1</span></li>
+          <li><strong>Setup Wizard</strong>: <code>IronSight-Setup-1.0.0-win64.exe</code><br><span class="dl-meta">Windows 10 &amp; Windows 11 x64 (No VC++ Redistributable needed)</span></li>
+          <li><strong>Checksums</strong>: <code>SHA256SUMS.txt</code><br><span class="dl-meta">Every release verified via GitHub Actions CI</span></li>
+        </ul>
+      </aside>
+    </section>
+
+    <div class="screenshot-wrap">
+      <img src="assets/screenshot.png" alt="IronSight Classic Win32 Hardware Summary running on AMD Ryzen 9 5900X and NVIDIA GeForce RTX 3060 Ti">
+      <div class="caption">
+        Real screenshot captured directly from IronSight's classic native Win32 GUI on Windows 11 25H2 (AMD Ryzen 9 5900X, NVIDIA RTX 3060 Ti, 64 GB DDR4, Crucial P3 Plus NVMe).
+      </div>
+    </div>
+    <div class="screenshot-wrap">
+      <img src="assets/screenshot_sensors.png" alt="IronSight Classic Win32 Sensors Spreadsheet">
+      <div class="caption">
+        One-click classic Sensors view with real-time Current / Minimum / Maximum / Average columns, instant filter bar, and right-click CSV/clipboard export.
+      </div>
+    </div>
+
+    <h2 id="features">Core Capabilities</h2>
+    <div class="cards">
+      <div class="card">
+        <h3>Real-Time Sensor Engine</h3>
+        <p>HWiNFO-grade dense sensor table with Current, Min, Max, Average, provenance badges (Measured / Calculated / Privileged Req), favorites, live search, ring buffers, and CSV/JSON/HTML export.</p>
+      </div>
+      <div class="card">
+        <h3>Native Direct2D Visualization</h3>
+        <p>Hardware-accelerated multi-series area charts with crosshair inspection, radial gauges, 24-thread equalizer bars, Dark/Light/System themes, custom accents, Per-Monitor V2 DPI, and system tray mode.</p>
+      </div>
+      <div class="card">
+        <h3>NVMe SMART &amp; SMBIOS Depth</h3>
+        <p>Reads raw SMBIOS firmware tables (Type 0/1/2/3/4/17) and NVMe Health Log Page 0x02 (temperature, wear %, spare %, TBW, power-on hours, media errors) without admin privileges.</p>
+      </div>
+      <div class="card">
+        <h3>Native C/C++ Benchmarks</h3>
+        <p>Single/Multi-Core ARX + AVX2 FMA3 CPU, STREAM memory bandwidth &amp; L1/RAM pointer-chase latency, uncached <code>NO_BUFFERING</code> temp-file storage I/O, and Direct3D 11 Compute Shader FP32 GFLOPS.</p>
+      </div>
+      <div class="card">
+        <h3>Offline Diagnostics &amp; TSDB</h3>
+        <p>CRC32-verified <code>.ists</code> binary time-series storage (1m&ndash;30d), 7-day Windows WHEA/TDR/Kernel-Power event log scan, Welford/EMA local intelligence, and hysteresis-protected alert rules.</p>
+      </div>
+      <div class="card">
+        <h3>Zero-Injection Gaming &amp; Remote</h3>
+        <p>Anti-cheat-safe DWM FPS, 1%/0.1% lows, P99 frame-time, draggable HUD overlay, plus an opt-in localhost Prometheus <code>/metrics</code> &amp; JSON server and versioned C ABI v1 plugin loader.</p>
+      </div>
+    </div>
+
+    <h2 id="benchmarks">Measured Footprint &amp; Verified Benchmarks</h2>
+    <table>
+      <thead>
+        <tr><th>Measurement</th><th>Verified Result</th><th>Methodology / Hardware</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Portable GUI Binary (<code>IronSight.exe</code>)</td><td><strong>892.5 KB</strong></td><td>MSVC Release, static CRT (<code>/MT</code>), LTCG, CFG hardened</td></tr>
+        <tr><td>Active GUI Steady-State CPU</td><td><strong>0.11%</strong></td><td>70 live sensors + native Win32 ListViews on Ryzen 9 5900X (24T)</td></tr>
+        <tr><td>CPU Single / Multi-Core</td><td><strong>82,779 / 1,248,995 pts</strong></td><td>ARX Integer + AVX2 FMA3 SIMD (15.1x multi-thread scaling)</td></tr>
+        <tr><td>Memory Latency &amp; Bandwidth</td><td><strong>1.05 ns L1 / 62.4 ns RAM</strong></td><td>Pointer-chase latency + 19.6 GB/s STREAM Triad</td></tr>
+        <tr><td>Storage Seq &amp; 4K Random</td><td><strong>2,163 MB/s R / 1,595 MB/s W</strong></td><td>Uncached 128 MB temp file (auto-deleted) + 11,963 4K IOPS</td></tr>
+        <tr><td>GPU DirectCompute FP32</td><td><strong>12,715.6 GFLOPS</strong></td><td>D3D11 CS 5.0 FP32 FMA shader on NVIDIA RTX 3060 Ti</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="subsystems">23 Built-In Application Pages</h2>
+    <p>
+      System Overview &middot; Hardware Explorer &middot; Sensors &middot; Processor &middot; Graphics &middot; Memory &middot; Storage &middot;
+      Motherboard &middot; Cooling &middot; Power &middot; Battery (auto-hidden on desktops) &middot; Network &middot; Processes &middot; Gaming &middot;
+      Benchmarks &middot; Hardware Health &middot; Diagnostics &middot; Historical Analytics &middot; Alerts &middot; Remote Monitoring &middot;
+      System Information &middot; Reports &middot; Settings.
+    </p>
+
+    <h2 id="cli">Build from Source &amp; CLI Quick Reference</h2>
+<pre># Configure, compile (0 warnings at /W4), run all 10 automated test suites, and launch IronSight.exe
+.\build.ps1 -Test -RunGui
+
+# Portable CLI examples
+ironsight-cli summary
+ironsight-cli sensors
+ironsight-cli diagnostics
+ironsight-cli bench all
+ironsight-cli export-html report.html --redact
+ironsight-cli serve 9188</pre>
+
+    <h2 id="security">Security &amp; Privacy Guarantees</h2>
+    <ul>
+      <li><strong>Zero Telemetry &amp; 100% Offline</strong>: No cloud accounts, no analytics, no advertisements, no background update services.</li>
+      <li><strong>No Vulnerable Drivers</strong>: Never ships unsigned or arbitrary physical-memory/MSR drivers; Ring-0-only metrics are transparently labeled <code>Privileged Req</code>.</li>
+      <li><strong>Safe Defaults</strong>: Remote Prometheus/JSON API is disabled by default, binds only to <code>127.0.0.1</code>, and enforces Bearer authentication for any non-localhost bind.</li>
+      <li><strong>Serial Redaction</strong>: Optional one-click redaction of motherboard and drive serial numbers in HTML/JSON exports.</li>
+    </ul>
+  </main>
+
+  <footer class="footer">
+    IronSight v1.0.0 &middot; Licensed under the <a href="https://github.com/miladinovst/IronSight/blob/main/LICENSE">MIT License</a> &middot;
+    Built with native C17, C++23, Win32, ComCtl32 &amp; GDI+.
+  </footer>
+</div>
+</body>
+</html>

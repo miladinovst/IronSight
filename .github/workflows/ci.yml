@@ -1,0 +1,28 @@
+name: Windows CI (MSVC C17 + C++23)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build (MSVC Release)
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+
+      - name: Run 10 Automated Verification Suites
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Verify CLI Summary & Diagnostics
+        shell: pwsh
+        run: |
+          .\build\Release\ironsight-cli.exe version
+          .\build\Release\ironsight-cli.exe summary
+          .\build\Release\ironsight-cli.exe diagnostics

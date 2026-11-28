@@ -1,0 +1,11 @@
+build/
+dist/
+out/
+.vs/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.log
+*.ists

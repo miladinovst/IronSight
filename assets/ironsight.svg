@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#BAE6FD"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)"/>
+  <rect x="13" y="13" width="102" height="102" rx="20" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2"/>
+  <!-- Silicon die corner pins -->
+  <g stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="3" stroke-linecap="round">
+    <line x1="44" y1="22" x2="44" y2="30"/>
+    <line x1="64" y1="22" x2="64" y2="30"/>
+    <line x1="84" y1="22" x2="84" y2="30"/>
+    <line x1="44" y1="98" x2="44" y2="106"/>
+    <line x1="64" y1="98" x2="64" y2="106"/>
+    <line x1="84" y1="98" x2="84" y2="106"/>
+    <line x1="22" y1="44" x2="30" y2="44"/>
+    <line x1="22" y1="64" x2="30" y2="64"/>
+    <line x1="22" y1="84" x2="30" y2="84"/>
+    <line x1="98" y1="44" x2="106" y2="44"/>
+    <line x1="98" y1="64" x2="106" y2="64"/>
+    <line x1="98" y1="84" x2="106" y2="84"/>
+  </g>
+  <!-- Precision reticle / silicon die frame -->
+  <rect x="34" y="34" width="60" height="60" rx="12" fill="#0B1220" fill-opacity="0.35" stroke="url(#ring)" stroke-width="3.5"/>
+  <circle cx="64" cy="64" r="18" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+  <circle cx="64" cy="64" r="5" fill="#38BDF8"/>
+  <line x1="64" y1="36" x2="64" y2="49" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <line x1="64" y1="79" x2="64" y2="92" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <line x1="36" y1="64" x2="49" y2="64" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <line x1="79" y1="64" x2="92" y2="64" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+</svg>
