@@ -2,8 +2,13 @@
 #include "ironsight/hw_lowlevel.h"
 #include "platform/win_helpers.hpp"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -76,6 +81,83 @@ std::string maybe_redact(const std::string& s, bool redact) {
     return "[REDACTED]";
 }
 
+/* Thin cross-platform file I/O wrappers for .ists binary storage */
+void* ists_open_file(const std::filesystem::path& p) {
+#ifdef _WIN32
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return (h == INVALID_HANDLE_VALUE) ? nullptr : static_cast<void*>(h);
+#else
+    int fd = ::open(p.c_str(), O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return nullptr;
+    return reinterpret_cast<void*>(static_cast<intptr_t>(fd + 1));
+#endif
+}
+
+void ists_close_file(void* fh) {
+    if (!fh) return;
+#ifdef _WIN32
+    CloseHandle(static_cast<HANDLE>(fh));
+#else
+    ::close(static_cast<int>(reinterpret_cast<intptr_t>(fh) - 1));
+#endif
+}
+
+uint64_t ists_file_size(void* fh) {
+    if (!fh) return 0;
+#ifdef _WIN32
+    LARGE_INTEGER sz{};
+    return GetFileSizeEx(static_cast<HANDLE>(fh), &sz) ? static_cast<uint64_t>(sz.QuadPart) : 0;
+#else
+    struct stat st{};
+    int fd = static_cast<int>(reinterpret_cast<intptr_t>(fh) - 1);
+    return (::fstat(fd, &st) == 0 && st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
+#endif
+}
+
+void ists_truncate(void* fh, uint64_t new_size) {
+    if (!fh) return;
+#ifdef _WIN32
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(new_size);
+    SetFilePointerEx(static_cast<HANDLE>(fh), li, nullptr, FILE_BEGIN);
+    SetEndOfFile(static_cast<HANDLE>(fh));
+#else
+    int fd = static_cast<int>(reinterpret_cast<intptr_t>(fh) - 1);
+    (void)::ftruncate(fd, static_cast<off_t>(new_size));
+#endif
+}
+
+size_t ists_read_at(void* fh, uint64_t off, void* buf, size_t len) {
+    if (!fh) return 0;
+#ifdef _WIN32
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(off);
+    SetFilePointerEx(static_cast<HANDLE>(fh), li, nullptr, FILE_BEGIN);
+    DWORD rd = 0;
+    return ReadFile(static_cast<HANDLE>(fh), buf, static_cast<DWORD>(len), &rd, nullptr) ? static_cast<size_t>(rd) : 0;
+#else
+    int fd = static_cast<int>(reinterpret_cast<intptr_t>(fh) - 1);
+    ssize_t n = ::pread(fd, buf, len, static_cast<off_t>(off));
+    return (n > 0) ? static_cast<size_t>(n) : 0;
+#endif
+}
+
+size_t ists_write_at(void* fh, uint64_t off, const void* buf, size_t len) {
+    if (!fh) return 0;
+#ifdef _WIN32
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(off);
+    SetFilePointerEx(static_cast<HANDLE>(fh), li, nullptr, FILE_BEGIN);
+    DWORD wr = 0;
+    return WriteFile(static_cast<HANDLE>(fh), buf, static_cast<DWORD>(len), &wr, nullptr) ? static_cast<size_t>(wr) : 0;
+#else
+    int fd = static_cast<int>(reinterpret_cast<intptr_t>(fh) - 1);
+    ssize_t n = ::pwrite(fd, buf, len, static_cast<off_t>(off));
+    return (n > 0) ? static_cast<size_t>(n) : 0;
+#endif
+}
+
 } // namespace
 
 TimeSeriesStore::TimeSeriesStore() = default;
@@ -85,7 +167,7 @@ bool TimeSeriesStore::open(const std::string& file_path, uint64_t max_bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (file_handle_) {
         flush_locked();
-        CloseHandle(static_cast<HANDLE>(file_handle_));
+        ists_close_file(file_handle_);
         file_handle_ = nullptr;
     }
     path_ = file_path;
@@ -93,52 +175,39 @@ bool TimeSeriesStore::open(const std::string& file_path, uint64_t max_bytes) {
     record_count_ = 0;
 
     std::error_code ec;
-    auto p = std::filesystem::path(win::utf8_to_wide(path_));
+    auto p = win::to_fs_path(path_);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
 
-    HANDLE hf = CreateFileW(p.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
-                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hf == INVALID_HANDLE_VALUE) return false;
+    void* fh = ists_open_file(p);
+    if (!fh) return false;
 
-    LARGE_INTEGER sz{};
-    GetFileSizeEx(hf, &sz);
-    if (sz.QuadPart < static_cast<LONGLONG>(sizeof(IstsFileHeader))) {
-        SetFilePointer(hf, 0, nullptr, FILE_BEGIN);
-        SetEndOfFile(hf);
+    uint64_t sz = ists_file_size(fh);
+    auto write_fresh_hdr = [&]() {
+        ists_truncate(fh, 0);
         IstsFileHeader hdr{};
         std::memcpy(hdr.magic, "ISTS", 4);
         hdr.version = 1;
         hdr.created_ms = is_wall_time_ms();
-        DWORD wr = 0;
-        WriteFile(hf, &hdr, sizeof(hdr), &wr, nullptr);
+        ists_write_at(fh, 0, &hdr, sizeof(hdr));
+    };
+
+    if (sz < sizeof(IstsFileHeader)) {
+        write_fresh_hdr();
     } else {
         IstsFileHeader hdr{};
-        DWORD rd = 0;
-        if (!ReadFile(hf, &hdr, sizeof(hdr), &rd, nullptr) || rd != sizeof(hdr) ||
+        if (ists_read_at(fh, 0, &hdr, sizeof(hdr)) != sizeof(hdr) ||
             std::memcmp(hdr.magic, "ISTS", 4) != 0 || hdr.version != 1) {
-            /* Recover from corrupted header cleanly */
-            SetFilePointer(hf, 0, nullptr, FILE_BEGIN);
-            SetEndOfFile(hf);
-            std::memcpy(hdr.magic, "ISTS", 4);
-            hdr.version = 1;
-            hdr.created_ms = is_wall_time_ms();
-            DWORD wr = 0;
-            WriteFile(hf, &hdr, sizeof(hdr), &wr, nullptr);
+            write_fresh_hdr();
         } else {
-            /* Truncate any trailing partial record from an interrupted write */
-            uint64_t payload = static_cast<uint64_t>(sz.QuadPart) - sizeof(IstsFileHeader);
+            /* Truncate any trailing partial record left by an interrupted write */
+            uint64_t payload = sz - sizeof(IstsFileHeader);
             uint64_t valid_recs = payload / sizeof(IstsRecord);
             uint64_t aligned_sz = sizeof(IstsFileHeader) + valid_recs * sizeof(IstsRecord);
-            if (aligned_sz < static_cast<uint64_t>(sz.QuadPart)) {
-                LARGE_INTEGER li{};
-                li.QuadPart = static_cast<LONGLONG>(aligned_sz);
-                SetFilePointerEx(hf, li, nullptr, FILE_BEGIN);
-                SetEndOfFile(hf);
-            }
+            if (aligned_sz < sz) ists_truncate(fh, aligned_sz);
             record_count_ = valid_recs;
         }
     }
-    file_handle_ = hf;
+    file_handle_ = fh;
     return true;
 }
 
@@ -146,7 +215,7 @@ void TimeSeriesStore::close() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (file_handle_) {
         flush_locked();
-        CloseHandle(static_cast<HANDLE>(file_handle_));
+        ists_close_file(file_handle_);
         file_handle_ = nullptr;
     }
 }
@@ -156,7 +225,6 @@ void TimeSeriesStore::append_snapshot(const SensorSnapshot& snapshot) {
     if (!file_handle_) return;
     for (const auto& s : snapshot.sensors) {
         if (!s.has_value || s.quality == IS_QUALITY_UNAVAILABLE) continue;
-        /* Persist primary sensors to keep disk footprint ultra-light */
         if (s.id.rfind("cpu.core.", 0) == 0) continue;
         write_buffer_.push_back(PendingRecord{snapshot.timestamp_wall_ms, win::fnv1a_32(s.id), s.current});
     }
@@ -172,7 +240,6 @@ void TimeSeriesStore::flush() {
 
 void TimeSeriesStore::flush_locked() {
     if (!file_handle_ || write_buffer_.empty()) return;
-    HANDLE hf = static_cast<HANDLE>(file_handle_);
     std::vector<IstsRecord> recs;
     recs.reserve(write_buffer_.size());
     for (const auto& p : write_buffer_) {
@@ -183,37 +250,28 @@ void TimeSeriesStore::flush_locked() {
         r.crc32 = compute_record_crc(r);
         recs.push_back(r);
     }
-    SetFilePointer(hf, 0, nullptr, FILE_END);
-    DWORD wr = 0;
-    if (WriteFile(hf, recs.data(), static_cast<DWORD>(recs.size() * sizeof(IstsRecord)), &wr, nullptr)) {
-        record_count_ += wr / sizeof(IstsRecord);
-    }
+    uint64_t end_off = ists_file_size(file_handle_);
+    size_t wr = ists_write_at(file_handle_, end_off, recs.data(), recs.size() * sizeof(IstsRecord));
+    record_count_ += wr / sizeof(IstsRecord);
     write_buffer_.clear();
     enforce_retention_locked();
 }
 
 void TimeSeriesStore::enforce_retention_locked() {
     if (!file_handle_) return;
-    HANDLE hf = static_cast<HANDLE>(file_handle_);
-    LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(hf, &sz) || static_cast<uint64_t>(sz.QuadPart) <= max_bytes_) return;
+    uint64_t sz = ists_file_size(file_handle_);
+    if (sz <= max_bytes_) return;
 
     /* Compact file: retain the newest 70% of records */
-    uint64_t total_recs = (static_cast<uint64_t>(sz.QuadPart) - sizeof(IstsFileHeader)) / sizeof(IstsRecord);
+    uint64_t total_recs = (sz - sizeof(IstsFileHeader)) / sizeof(IstsRecord);
     uint64_t keep_recs = (total_recs * 7) / 10;
     uint64_t skip_recs = total_recs - keep_recs;
-    LARGE_INTEGER off{};
-    off.QuadPart = static_cast<LONGLONG>(sizeof(IstsFileHeader) + skip_recs * sizeof(IstsRecord));
-    SetFilePointerEx(hf, off, nullptr, FILE_BEGIN);
     std::vector<IstsRecord> tail(keep_recs);
-    DWORD rd = 0;
-    if (ReadFile(hf, tail.data(), static_cast<DWORD>(keep_recs * sizeof(IstsRecord)), &rd, nullptr)) {
-        LARGE_INTEGER hdr_end{};
-        hdr_end.QuadPart = sizeof(IstsFileHeader);
-        SetFilePointerEx(hf, hdr_end, nullptr, FILE_BEGIN);
-        DWORD wr = 0;
-        WriteFile(hf, tail.data(), rd, &wr, nullptr);
-        SetEndOfFile(hf);
+    size_t rd = ists_read_at(file_handle_, sizeof(IstsFileHeader) + skip_recs * sizeof(IstsRecord),
+                             tail.data(), static_cast<size_t>(keep_recs * sizeof(IstsRecord)));
+    if (rd > 0) {
+        size_t wr = ists_write_at(file_handle_, sizeof(IstsFileHeader), tail.data(), rd);
+        ists_truncate(file_handle_, sizeof(IstsFileHeader) + wr);
         record_count_ = wr / sizeof(IstsRecord);
     }
 }
@@ -224,13 +282,12 @@ std::vector<TsdbPoint> TimeSeriesStore::query(const std::string& sensor_id, uint
     uint32_t target_hash = win::fnv1a_32(sensor_id);
 
     if (file_handle_) {
-        HANDLE hf = static_cast<HANDLE>(file_handle_);
-        LARGE_INTEGER off{};
-        off.QuadPart = sizeof(IstsFileHeader);
-        SetFilePointerEx(hf, off, nullptr, FILE_BEGIN);
+        uint64_t sz = ists_file_size(file_handle_);
+        uint64_t off = sizeof(IstsFileHeader);
         std::vector<IstsRecord> chunk(2048);
-        DWORD rd = 0;
-        while (ReadFile(hf, chunk.data(), static_cast<DWORD>(chunk.size() * sizeof(IstsRecord)), &rd, nullptr) && rd >= sizeof(IstsRecord)) {
+        while (off < sz) {
+            size_t rd = ists_read_at(file_handle_, off, chunk.data(), chunk.size() * sizeof(IstsRecord));
+            if (rd < sizeof(IstsRecord)) break;
             size_t n = rd / sizeof(IstsRecord);
             for (size_t i = 0; i < n; ++i) {
                 const auto& r = chunk[i];
@@ -238,6 +295,7 @@ std::vector<TsdbPoint> TimeSeriesStore::query(const std::string& sensor_id, uint
                     raw.push_back(TsdbPoint{r.ts_ms, r.value});
                 }
             }
+            off += n * sizeof(IstsRecord);
         }
     }
     for (const auto& p : write_buffer_) {
@@ -248,7 +306,6 @@ std::vector<TsdbPoint> TimeSeriesStore::query(const std::string& sensor_id, uint
 
     if (raw.size() <= max_points || max_points < 2) return raw;
 
-    /* Bucket-average downsampling */
     std::vector<TsdbPoint> ds;
     ds.reserve(max_points);
     double step = static_cast<double>(raw.size()) / static_cast<double>(max_points);
@@ -265,9 +322,7 @@ std::vector<TsdbPoint> TimeSeriesStore::query(const std::string& sensor_id, uint
 
 uint64_t TimeSeriesStore::file_size_bytes() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!file_handle_) return 0;
-    LARGE_INTEGER sz{};
-    return GetFileSizeEx(static_cast<HANDLE>(file_handle_), &sz) ? static_cast<uint64_t>(sz.QuadPart) : 0;
+    return ists_file_size(file_handle_);
 }
 
 uint64_t TimeSeriesStore::record_count() const {
@@ -281,7 +336,7 @@ std::string TimeSeriesStore::file_path() const {
 }
 
 bool TimeSeriesStore::export_csv(const SensorSnapshot& snapshot, const std::string& path) {
-    std::ofstream f(std::filesystem::path(win::utf8_to_wide(path)), std::ios::trunc);
+    std::ofstream f(win::to_fs_path(path), std::ios::trunc);
     if (!f.is_open()) return false;
     f << "SensorID,Category,Hardware,Name,Current,Min,Max,Average,Unit,Quality,MeasurementType,Source\n";
     for (const auto& s : snapshot.sensors) {
@@ -356,23 +411,23 @@ void TimeSeriesStore::write_json(const FullSystemState& state, const SensorSnaps
 }
 
 bool TimeSeriesStore::export_json(const FullSystemState& state, const SensorSnapshot& sensors, const std::string& path, bool redact_serials) {
-    std::ofstream f(std::filesystem::path(win::utf8_to_wide(path)), std::ios::trunc);
+    std::ofstream f(win::to_fs_path(path), std::ios::trunc);
     if (!f.is_open()) return false;
     write_json(state, sensors, f, redact_serials);
     return f.good();
 }
 
 bool TimeSeriesStore::export_html_report(const FullSystemState& state, const SensorSnapshot& sensors, const std::string& path, bool redact_serials) {
-    std::ofstream f(std::filesystem::path(win::utf8_to_wide(path)), std::ios::trunc);
+    std::ofstream f(win::to_fs_path(path), std::ios::trunc);
     if (!f.is_open()) return false;
     f << "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'><title>IronSight Hardware Diagnostic Report</title>"
-      << "<style>body{font-family:-apple-system,Segoe UI,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:32px;}"
-      << "h1{margin:0 0 4px;font-size:24px;}h2{margin:28px 0 10px;font-size:16px;border-bottom:1px solid #30363d;padding-bottom:6px;color:#58a6ff;}"
-      << ".sub{color:#8b949e;margin-bottom:20px;}table{width:100%;border-collapse:collapse;font-size:13px;background:#161b22;border:1px solid #30363d;}"
-      << "th,td{padding:8px 12px;border-bottom:1px solid #21262d;text-align:left;}th{background:#1c2128;color:#8b949e;}"
+      << "<style>body{font-family:-apple-system,Segoe UI,sans-serif;background:#ffffff;color:#1f2328;margin:0;padding:28px;}"
+      << "h1{margin:0 0 4px;font-size:22px;}h2{margin:24px 0 8px;font-size:15px;border-bottom:1px solid #d0d7de;padding-bottom:4px;color:#0969da;}"
+      << ".sub{color:#57606a;margin-bottom:18px;}table{width:100%;border-collapse:collapse;font-size:13px;border:1px solid #d0d7de;}"
+      << "th,td{padding:7px 10px;border-bottom:1px solid #e5e8ec;text-align:left;}th{background:#f6f8fa;}"
       << ".num{font-family:Consolas,monospace;text-align:right;}</style></head><body>";
     f << "<h1>IronSight Hardware Diagnostic Report</h1><div class='sub'>Generated by IronSight v" IRONSIGHT_VERSION_STRING
-      << " &middot; " << html_escape(state.motherboard.os_name) << " (Build " << html_escape(state.motherboard.os_build) << ")</div>";
+      << " &middot; " << html_escape(state.motherboard.os_name) << " (" << html_escape(state.motherboard.os_build) << ")</div>";
 
     f << "<h2>System Summary</h2><table><tr><th>Component</th><th>Details</th></tr>"
       << "<tr><td>Processor</td><td>" << html_escape(state.cpu.identity.brand) << " (" << state.cpu.identity.physical_cores

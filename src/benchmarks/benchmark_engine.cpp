@@ -2,11 +2,20 @@
 #include "ironsight/hw_lowlevel.h"
 #include "platform/win_helpers.hpp"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <malloc.h>
+#else
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+#endif
+
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -21,13 +30,43 @@ namespace ironsight {
 
 namespace {
 
-/* Anti-optimization volatile sink */
 volatile uint64_t g_bench_sink_u64 = 0;
 volatile double g_bench_sink_f64 = 0.0;
 
-/* CPU Integer + Floating-Point + SIMD kernel */
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__x86_64__)
+__attribute__((target("avx2,fma")))
+static double simd_avx2_kernel(uint64_t a, uint64_t c) {
+    __m256d v0 = _mm256_set_pd(1.0001, 1.0002, 1.0003, 1.0004);
+    __m256d v1 = _mm256_set_pd(0.9999, 0.9998, 0.9997, 0.9996);
+    __m256d acc0 = _mm256_set1_pd(static_cast<double>(a & 0xFF));
+    __m256d acc1 = _mm256_set1_pd(static_cast<double>(c & 0xFF));
+    for (int i = 0; i < 65536; ++i) {
+        acc0 = _mm256_fmadd_pd(acc0, v1, v0);
+        acc1 = _mm256_fmadd_pd(acc1, v0, v1);
+    }
+    alignas(32) double tmp[4];
+    _mm256_store_pd(tmp, _mm256_add_pd(acc0, acc1));
+    return tmp[0] + tmp[1] + tmp[2] + tmp[3];
+}
+#endif
+#elif defined(_M_X64)
+static double simd_avx2_kernel(uint64_t a, uint64_t c) {
+    __m256d v0 = _mm256_set_pd(1.0001, 1.0002, 1.0003, 1.0004);
+    __m256d v1 = _mm256_set_pd(0.9999, 0.9998, 0.9997, 0.9996);
+    __m256d acc0 = _mm256_set1_pd(static_cast<double>(a & 0xFF));
+    __m256d acc1 = _mm256_set1_pd(static_cast<double>(c & 0xFF));
+    for (int i = 0; i < 65536; ++i) {
+        acc0 = _mm256_fmadd_pd(acc0, v1, v0);
+        acc1 = _mm256_fmadd_pd(acc1, v0, v1);
+    }
+    alignas(32) double tmp[4];
+    _mm256_store_pd(tmp, _mm256_add_pd(acc0, acc1));
+    return tmp[0] + tmp[1] + tmp[2] + tmp[3];
+}
+#endif
+
 uint64_t cpu_kernel_iteration(uint64_t seed, bool use_avx2) {
-    /* 1. ARX / SipHash-inspired integer mixing (256K ops) */
     uint64_t a = seed ^ 0x736f6d6570736575ULL;
     uint64_t b = 0x646f72616e646f6dULL;
     uint64_t c = 0x6c7967656e657261ULL;
@@ -39,20 +78,10 @@ uint64_t cpu_kernel_iteration(uint64_t seed, bool use_avx2) {
         c += b; b = (b << 17) | (b >> 47); b ^= c; c = (c << 32) | (c >> 32);
     }
 
-    /* 2. Floating-point / SIMD FMA throughput */
     double fsum = 0.0;
+#if defined(_M_X64) || defined(__x86_64__)
     if (use_avx2) {
-        __m256d v0 = _mm256_set_pd(1.0001, 1.0002, 1.0003, 1.0004);
-        __m256d v1 = _mm256_set_pd(0.9999, 0.9998, 0.9997, 0.9996);
-        __m256d acc0 = _mm256_set1_pd(static_cast<double>(a & 0xFF));
-        __m256d acc1 = _mm256_set1_pd(static_cast<double>(c & 0xFF));
-        for (int i = 0; i < 65536; ++i) {
-            acc0 = _mm256_fmadd_pd(acc0, v1, v0);
-            acc1 = _mm256_fmadd_pd(acc1, v0, v1);
-        }
-        alignas(32) double tmp[4];
-        _mm256_store_pd(tmp, _mm256_add_pd(acc0, acc1));
-        fsum = tmp[0] + tmp[1] + tmp[2] + tmp[3];
+        fsum = simd_avx2_kernel(a, c);
     } else {
         __m128d v0 = _mm_set_pd(1.0001, 1.0002);
         __m128d v1 = _mm_set_pd(0.9999, 0.9998);
@@ -64,16 +93,24 @@ uint64_t cpu_kernel_iteration(uint64_t seed, bool use_avx2) {
         _mm_store_pd(tmp, acc);
         fsum = tmp[0] + tmp[1];
     }
+#else
+    (void)use_avx2;
+    double acc0 = static_cast<double>(a & 0xFF);
+    double acc1 = static_cast<double>(c & 0xFF);
+    for (int i = 0; i < 131072; ++i) {
+        acc0 = acc0 * 0.9999 + 1.0001;
+        acc1 = acc1 * 1.0001 + 0.9999;
+    }
+    fsum = acc0 + acc1;
+#endif
 
     g_bench_sink_f64 = fsum;
     return a ^ b ^ c ^ d ^ static_cast<uint64_t>(fsum);
 }
 
-/* Pointer-chasing memory latency test (ns per random hop) */
 double measure_pointer_chase_ns(size_t bytes, size_t hops) {
     size_t count = std::max<size_t>(64, bytes / sizeof(uint32_t));
     std::vector<uint32_t> next(count);
-    /* Sattolo-style single-cycle pseudo-random permutation */
     std::vector<uint32_t> perm(count);
     std::iota(perm.begin(), perm.end(), 0u);
     uint64_t rng = 0x9E3779B97F4A7C15ULL ^ bytes;
@@ -87,9 +124,7 @@ double measure_pointer_chase_ns(size_t bytes, size_t hops) {
 
     uint32_t idx = 0;
     uint64_t t0 = is_monotonic_time_us();
-    for (size_t i = 0; i < hops; ++i) {
-        idx = next[idx];
-    }
+    for (size_t i = 0; i < hops; ++i) idx = next[idx];
     uint64_t dt_us = is_monotonic_time_us() - t0;
     g_bench_sink_u64 = idx;
     return (static_cast<double>(dt_us) * 1000.0) / static_cast<double>(hops);
@@ -146,7 +181,7 @@ bool BenchmarkEngine::start(BenchmarkType type, std::function<void(const Benchma
             if (!cancel_.load()) push(run_storage_bench(cancel_));
         }
         if (type == BenchmarkType::GpuCompute || type == BenchmarkType::AllSuites) {
-            set_prog("Running Direct3D 11 GPU Compute Shader...", 90.0);
+            set_prog("Running GPU Compute Benchmark...", 90.0);
             if (!cancel_.load()) push(run_gpu_compute(cancel_));
         }
         set_prog(cancel_.load() ? "Cancelled" : "Complete", 100.0);
@@ -155,9 +190,7 @@ bool BenchmarkEngine::start(BenchmarkType type, std::function<void(const Benchma
     return true;
 }
 
-void BenchmarkEngine::cancel() {
-    cancel_.store(true);
-}
+void BenchmarkEngine::cancel() { cancel_.store(true); }
 
 BenchmarkProgress BenchmarkEngine::progress() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -194,13 +227,13 @@ BenchmarkResult BenchmarkEngine::run_cpu_single(std::atomic<bool>& cancel_flag) 
             if (t > peak_t) peak_t = t;
             pwr_sum += p;
             samples++;
-            if (t > 98.0) break; /* Thermal safety guard */
+            if (t > 98.0) break;
         }
     }
     g_bench_sink_u64 ^= sink;
 
     double dur = std::max(0.001, static_cast<double>(is_monotonic_time_us() - t_start) / 1e6);
-    double score = (static_cast<double>(total_iters) / dur) * 10.0; /* IronSight Single-Core Points */
+    double score = (static_cast<double>(total_iters) / dur) * 10.0;
     double consistency = 100.0;
     if (iter_rates.size() >= 2) {
         double mean = std::accumulate(iter_rates.begin(), iter_rates.end(), 0.0) / static_cast<double>(iter_rates.size());
@@ -223,7 +256,7 @@ BenchmarkResult BenchmarkEngine::run_cpu_single(std::atomic<bool>& cancel_flag) 
     r.perf_per_watt = (r.avg_power_w > 1.0) ? (r.primary_score / r.avg_power_w) : 0.0;
     r.consistency_pct = consistency;
     r.throttled = (peak_t >= 95.0);
-    r.methodology = avx2 ? "64-bit ARX Integer + AVX2 FMA3 256-bit SIMD (1 thread)" : "64-bit ARX Integer + SSE2 128-bit SIMD (1 thread)";
+    r.methodology = avx2 ? "64-bit ARX Integer + AVX2 FMA3 256-bit SIMD (1 thread)" : "64-bit ARX Integer + SIMD/FP64 (1 thread)";
     r.timestamp_wall_ms = is_wall_time_ms();
     return r;
 }
@@ -283,9 +316,7 @@ BenchmarkResult BenchmarkEngine::run_cpu_multi(std::atomic<bool>& cancel_flag) {
 
 BenchmarkResult BenchmarkEngine::run_memory_bench(std::atomic<bool>& cancel_flag) {
     uint64_t t_start = is_monotonic_time_us();
-
-    /* 1. Multi-threaded STREAM Triad bandwidth (64 MB buffers) */
-    constexpr size_t kElems = 8ULL * 1024 * 1024; /* 64 MB per array */
+    constexpr size_t kElems = 8ULL * 1024 * 1024;
     std::vector<double> a(kElems, 1.5), b(kElems, 2.25), c(kElems, 0.75);
     uint32_t threads = std::clamp<uint32_t>(std::thread::hardware_concurrency(), 1u, 16u);
     const double scalar = 3.14159;
@@ -299,20 +330,16 @@ BenchmarkResult BenchmarkEngine::run_memory_bench(std::atomic<bool>& cancel_flag
             size_t beg = t * chunk;
             size_t end = (t + 1 == threads) ? kElems : (beg + chunk);
             pool.emplace_back([&, beg, end]() {
-                for (size_t i = beg; i < end; ++i) {
-                    a[i] = b[i] + scalar * c[i];
-                }
+                for (size_t i = beg; i < end; ++i) a[i] = b[i] + scalar * c[i];
             });
         }
         for (auto& th : pool) th.join();
     }
     uint64_t bw_us = std::max<uint64_t>(1, is_monotonic_time_us() - bw0);
     g_bench_sink_f64 = a[kElems / 2];
-    /* 3 memory streams (read b, read c, write a) */
     double total_gb = (static_cast<double>(passes) * 3.0 * static_cast<double>(kElems) * sizeof(double)) / (1024.0 * 1024.0 * 1024.0);
     double bw_gb_s = total_gb / (static_cast<double>(bw_us) / 1e6);
 
-    /* 2. Pointer-chasing RAM latency (32 MB working set > L3 on most CPUs) */
     double ram_ns = cancel_flag.load() ? 0.0 : measure_pointer_chase_ns(32ULL * 1024 * 1024, 2000000);
     double l1_ns = cancel_flag.load() ? 0.0 : measure_pointer_chase_ns(16ULL * 1024, 4000000);
 
@@ -334,22 +361,21 @@ BenchmarkResult BenchmarkEngine::run_memory_bench(std::atomic<bool>& cancel_flag
 
 BenchmarkResult BenchmarkEngine::run_storage_bench(std::atomic<bool>& cancel_flag) {
     uint64_t t_start = is_monotonic_time_us();
+    constexpr size_t kFileMB = 128;
+    constexpr size_t kChunk = 1024 * 1024;
+    double seq_write_mbs = 0.0, seq_read_mbs = 0.0, rand_iops = 0.0;
+
+#ifdef _WIN32
     wchar_t tmp_dir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmp_dir);
     wchar_t tmp_file[MAX_PATH] = {};
     swprintf_s(tmp_file, L"%sIronSight_Bench_%lu.tmp", tmp_dir, GetCurrentProcessId());
-
-    constexpr size_t kFileMB = 128;
-    constexpr size_t kChunk = 1024 * 1024; /* 1 MB aligned */
     void* aligned_buf = _aligned_malloc(kChunk, 4096);
-    double seq_write_mbs = 0.0, seq_read_mbs = 0.0, rand_iops = 0.0;
-
     if (aligned_buf) {
         std::memset(aligned_buf, 0xA5, kChunk);
         HANDLE hf = CreateFileW(tmp_file, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                 FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH, nullptr);
         if (hf != INVALID_HANDLE_VALUE) {
-            /* Sequential Write */
             uint64_t w0 = is_monotonic_time_us();
             DWORD written = 0;
             size_t written_mb = 0;
@@ -357,10 +383,8 @@ BenchmarkResult BenchmarkEngine::run_storage_bench(std::atomic<bool>& cancel_fla
                 if (!WriteFile(hf, aligned_buf, static_cast<DWORD>(kChunk), &written, nullptr)) break;
                 written_mb++;
             }
-            double w_sec = std::max(0.001, static_cast<double>(is_monotonic_time_us() - w0) / 1e6);
-            seq_write_mbs = static_cast<double>(written_mb) / w_sec;
+            seq_write_mbs = static_cast<double>(written_mb) / std::max(0.001, static_cast<double>(is_monotonic_time_us() - w0) / 1e6);
 
-            /* Sequential Read */
             SetFilePointer(hf, 0, nullptr, FILE_BEGIN);
             uint64_t r0 = is_monotonic_time_us();
             DWORD rd = 0;
@@ -369,10 +393,8 @@ BenchmarkResult BenchmarkEngine::run_storage_bench(std::atomic<bool>& cancel_fla
                 if (!ReadFile(hf, aligned_buf, static_cast<DWORD>(kChunk), &rd, nullptr) || rd == 0) break;
                 read_mb++;
             }
-            double r_sec = std::max(0.001, static_cast<double>(is_monotonic_time_us() - r0) / 1e6);
-            seq_read_mbs = static_cast<double>(read_mb) / r_sec;
+            seq_read_mbs = static_cast<double>(read_mb) / std::max(0.001, static_cast<double>(is_monotonic_time_us() - r0) / 1e6);
 
-            /* 4 KB Random Read IOPS */
             if (written_mb >= 16 && !cancel_flag.load()) {
                 uint64_t rr0 = is_monotonic_time_us();
                 uint64_t rng = 0x123456789ABCDEF0ULL;
@@ -385,14 +407,54 @@ BenchmarkResult BenchmarkEngine::run_storage_bench(std::atomic<bool>& cancel_fla
                     SetFilePointerEx(hf, off, nullptr, FILE_BEGIN);
                     if (ReadFile(hf, aligned_buf, 4096, &rd, nullptr)) ops++;
                 }
-                double rr_sec = std::max(0.001, static_cast<double>(is_monotonic_time_us() - rr0) / 1e6);
-                rand_iops = static_cast<double>(ops) / rr_sec;
+                rand_iops = static_cast<double>(ops) / std::max(0.001, static_cast<double>(is_monotonic_time_us() - rr0) / 1e6);
             }
             CloseHandle(hf);
         }
         DeleteFileW(tmp_file);
         _aligned_free(aligned_buf);
     }
+#else
+    char tmp_file[128];
+    std::snprintf(tmp_file, sizeof(tmp_file), "/tmp/IronSight_Bench_%d.tmp", static_cast<int>(getpid()));
+    void* aligned_buf = nullptr;
+    if (posix_memalign(&aligned_buf, 4096, kChunk) == 0 && aligned_buf) {
+        std::memset(aligned_buf, 0xA5, kChunk);
+        int fd = ::open(tmp_file, O_RDWR | O_CREAT | O_TRUNC | O_SYNC, 0600);
+        if (fd >= 0) {
+            uint64_t w0 = is_monotonic_time_us();
+            size_t written_mb = 0;
+            for (size_t i = 0; i < kFileMB && !cancel_flag.load(); ++i) {
+                if (::write(fd, aligned_buf, kChunk) != static_cast<ssize_t>(kChunk)) break;
+                written_mb++;
+            }
+            seq_write_mbs = static_cast<double>(written_mb) / std::max(0.001, static_cast<double>(is_monotonic_time_us() - w0) / 1e6);
+
+            uint64_t r0 = is_monotonic_time_us();
+            size_t read_mb = 0;
+            for (size_t i = 0; i < written_mb && !cancel_flag.load(); ++i) {
+                if (::pread(fd, aligned_buf, kChunk, static_cast<off_t>(i * kChunk)) <= 0) break;
+                read_mb++;
+            }
+            seq_read_mbs = static_cast<double>(read_mb) / std::max(0.001, static_cast<double>(is_monotonic_time_us() - r0) / 1e6);
+
+            if (written_mb >= 16 && !cancel_flag.load()) {
+                uint64_t rr0 = is_monotonic_time_us();
+                uint64_t rng = 0x123456789ABCDEF0ULL;
+                const uint64_t max_blk = (static_cast<uint64_t>(written_mb) * 1024ULL * 1024ULL) / 4096ULL;
+                uint32_t ops = 0;
+                for (uint32_t i = 0; i < 2000 && !cancel_flag.load(); ++i) {
+                    rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+                    if (::pread(fd, aligned_buf, 4096, static_cast<off_t>((rng % max_blk) * 4096ULL)) == 4096) ops++;
+                }
+                rand_iops = static_cast<double>(ops) / std::max(0.001, static_cast<double>(is_monotonic_time_us() - rr0) / 1e6);
+            }
+            ::close(fd);
+        }
+        ::unlink(tmp_file);
+        free(aligned_buf);
+    }
+#endif
 
     BenchmarkResult r;
     r.suite_name = "Storage Seq & 4K Random";
@@ -403,7 +465,7 @@ BenchmarkResult BenchmarkEngine::run_storage_bench(std::atomic<bool>& cancel_fla
     r.secondary_unit = "MB/s Write";
     r.duration_sec = static_cast<double>(is_monotonic_time_us() - t_start) / 1e6;
     char meth[180];
-    std::snprintf(meth, sizeof(meth), "Uncached temp file (NO_BUFFERING, 128 MB, auto-deleted) | 4K Random Read: %.0f IOPS", rand_iops);
+    std::snprintf(meth, sizeof(meth), "Temp file (128 MB, auto-deleted) | 4K Random Read: %.0f IOPS", rand_iops);
     r.methodology = meth;
     r.timestamp_wall_ms = is_wall_time_ms();
     return r;
@@ -418,6 +480,12 @@ BenchmarkResult BenchmarkEngine::run_gpu_compute(std::atomic<bool>& cancel_flag)
     r.secondary_unit = "ms";
     r.timestamp_wall_ms = is_wall_time_ms();
 
+#ifndef _WIN32
+    (void)cancel_flag;
+    r.methodology = "D3D11 Compute Shader benchmark is Windows-only; Linux Vulkan/OpenCL optional in future release";
+    r.duration_sec = static_cast<double>(is_monotonic_time_us() - t_start) / 1e6;
+    return r;
+#else
     HMODULE hD3D = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     HMODULE hComp = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!hD3D || !hComp) {
@@ -480,8 +548,6 @@ BenchmarkResult BenchmarkEngine::run_gpu_compute(std::atomic<bool>& cancel_flag)
                     if (SUCCEEDED(dev->CreateUnorderedAccessView(buf, &udesc, &uav)) && uav) {
                         ctx->CSSetShader(cs, nullptr, 0);
                         ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-
-                        /* Warmup */
                         ctx->Dispatch(kGroups, 1, 1);
                         ctx->Flush();
 
@@ -492,21 +558,16 @@ BenchmarkResult BenchmarkEngine::run_gpu_compute(std::atomic<bool>& cancel_flag)
 
                         constexpr int kDispatches = 12;
                         uint64_t g0 = is_monotonic_time_us();
-                        for (int d = 0; d < kDispatches && !cancel_flag.load(); ++d) {
-                            ctx->Dispatch(kGroups, 1, 1);
-                        }
+                        for (int d = 0; d < kDispatches && !cancel_flag.load(); ++d) ctx->Dispatch(kGroups, 1, 1);
                         if (qev) {
                             ctx->End(qev);
                             BOOL done = FALSE;
-                            while (ctx->GetData(qev, &done, sizeof(done), 0) == S_FALSE) {
-                                Sleep(0);
-                            }
+                            while (ctx->GetData(qev, &done, sizeof(done), 0) == S_FALSE) Sleep(0);
                             qev->Release();
                         } else {
                             ctx->Flush();
                         }
                         double g_sec = std::max(0.0005, static_cast<double>(is_monotonic_time_us() - g0) / 1e6);
-                        /* Each thread: 4096 iters * 2 mad(float4) * 8 FLOPs = 65,536 FLOPs */
                         double total_flops = static_cast<double>(kDispatches) * static_cast<double>(kThreads) * 65536.0;
                         r.primary_score = (total_flops / g_sec) / 1e9;
                         r.secondary_score = g_sec * 1000.0;
@@ -536,6 +597,7 @@ BenchmarkResult BenchmarkEngine::run_gpu_compute(std::atomic<bool>& cancel_flag)
         if (p > 1.0) r.perf_per_watt = r.primary_score / p;
     }
     return r;
+#endif
 }
 
 } // namespace ironsight

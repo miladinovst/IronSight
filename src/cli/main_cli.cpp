@@ -1,8 +1,14 @@
 #include "ironsight/engine.hpp"
 #include "ironsight/hw_lowlevel.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <fstream>
+#include <sstream>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -11,19 +17,46 @@
 #include <string>
 #include <thread>
 
+static void get_self_memory_mb(double& ws_mb, double& priv_mb) {
+    ws_mb = priv_mb = 0.0;
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        ws_mb = pmc.WorkingSetSize / (1024.0 * 1024.0);
+        priv_mb = pmc.PrivateUsage / (1024.0 * 1024.0);
+    }
+#else
+    std::ifstream f("/proc/self/status");
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("VmRSS:", 0) == 0) {
+            std::istringstream is(line.substr(6));
+            double kb = 0.0;
+            if (is >> kb) ws_mb = kb / 1024.0;
+        } else if (line.rfind("VmData:", 0) == 0) {
+            std::istringstream is(line.substr(7));
+            double kb = 0.0;
+            if (is >> kb) priv_mb = kb / 1024.0;
+        }
+    }
+#endif
+}
+
 static void print_usage() {
-    std::cout << "IronSight CLI v" IRONSIGHT_VERSION_STRING " - Native Hardware Monitor & Diagnostics\n\n"
+    std::cout << "IronSight CLI v" IRONSIGHT_VERSION_STRING " - Native Cross-Platform Hardware Monitor (Windows & Linux)\n\n"
               << "Usage:\n"
               << "  ironsight-cli summary                  Print CPU, GPU, Memory, Storage, Board & Security summary\n"
               << "  ironsight-cli sensors                  Print all live measured/calculated sensors\n"
-              << "  ironsight-cli diagnostics              Run local hardware diagnostics & 7-day Event Log scan\n"
-              << "  ironsight-cli profile                  Measure per-provider poll latency (us) & memory footprint\n"
+              << "  ironsight-cli watch                    Live refreshing terminal dashboard (Ctrl+C to exit)\n"
+              << "  ironsight-cli diagnostics              Run local hardware diagnostics & Event Log scan\n"
+              << "  ironsight-cli profile                  Measure per-provider poll latency (ms) & memory footprint\n"
               << "  ironsight-cli bench [cpu|mem|disk|gpu|all]  Run native C/C++ hardware benchmarks\n"
               << "  ironsight-cli export-html <path> [--redact] Export self-contained HTML diagnostic report\n"
               << "  ironsight-cli export-json <path> [--redact] Export JSON telemetry snapshot\n"
               << "  ironsight-cli export-csv <path>        Export live sensor table to CSV\n"
               << "  ironsight-cli serve [port] [token]     Start localhost Prometheus/JSON server (default 9188)\n"
-              << "  ironsight-cli version                  Show version and build details\n";
+              << "  ironsight-cli version                  Show version and build platform\n";
 }
 
 int main(int argc, char** argv) {
@@ -33,14 +66,17 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "version" || cmd == "--version") {
+#ifdef _WIN32
         std::cout << "IronSight v" IRONSIGHT_VERSION_STRING " (C17 + C++23 Native Windows x64)\n";
+#else
+        std::cout << "IronSight v" IRONSIGHT_VERSION_STRING " (C17 + C++23 Native Linux)\n";
+#endif
         return 0;
     }
 
     ironsight::MonitorCoordinator coord;
     coord.initialize();
     coord.refresh_once();
-    /* Take a second delta sample after 250ms so CPU/Network/Disk rates are populated */
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     coord.refresh_once();
 
@@ -49,14 +85,16 @@ int main(int argc, char** argv) {
 
     if (cmd == "summary") {
         std::cout << "=== IronSight v" IRONSIGHT_VERSION_STRING " System Summary ===\n";
-        std::cout << "Host:        " << st.motherboard.computer_name << " (" << st.motherboard.os_name << " Build " << st.motherboard.os_build << ")\n";
+        std::cout << "Host:        " << st.motherboard.computer_name << " (" << st.motherboard.os_name << " " << st.motherboard.os_build << ")\n";
         std::cout << "Processor:   " << st.cpu.identity.brand << "\n";
         std::cout << "             " << st.cpu.identity.codename << " (" << st.cpu.identity.process_node << ") | "
                   << st.cpu.identity.physical_cores << "C/" << st.cpu.identity.logical_processors << "T | "
                   << "Load: " << static_cast<int>(st.cpu.package_load_percent) << "% | Effective: "
-                  << static_cast<int>(st.cpu.effective_clock_mhz) << " MHz\n";
+                  << static_cast<int>(st.cpu.effective_clock_mhz) << " MHz";
+        if (st.cpu.package_temp_valid) std::cout << " | Temp: " << static_cast<int>(st.cpu.package_temp_c) << " C";
+        std::cout << "\n";
         for (const auto& g : st.gpus) {
-            std::cout << "Graphics:    " << g.name << " (" << g.architecture << ", " << g.dedicated_vram_total_mb << " MB VRAM)\n";
+            std::cout << "Graphics:    " << g.name << " (" << g.dedicated_vram_total_mb << " MB VRAM)\n";
             std::cout << "             Load: " << static_cast<int>(g.gpu_util_percent) << "% | VRAM: "
                       << g.dedicated_vram_used_mb << " MB";
             if (g.temp_valid) std::cout << " | Temp: " << static_cast<int>(g.temp_c) << " C";
@@ -64,10 +102,10 @@ int main(int argc, char** argv) {
             if (g.fan_valid) std::cout << " | Fan: " << static_cast<int>(g.fan_percent) << "%";
             std::cout << " [" << g.api_source << "]\n";
         }
-        std::printf("Memory:      %.1f / %.1f GB (%.1f%% used, %u DIMMs populated)\n",
+        std::printf("Memory:      %.1f / %.1f GB (%.1f%% used)\n",
                     static_cast<double>(st.memory.used_physical_bytes) / (1024.0 * 1024.0 * 1024.0),
                     static_cast<double>(st.memory.total_physical_bytes) / (1024.0 * 1024.0 * 1024.0),
-                    st.memory.load_percent, st.motherboard.smbios.dimm_populated_count);
+                    st.memory.load_percent);
         std::cout << "Motherboard: " << st.motherboard.smbios.board_manufacturer << " " << st.motherboard.smbios.board_product
                   << " | BIOS " << st.motherboard.smbios.bios_version << "\n";
         std::cout << "Security:    " << (st.motherboard.security.uefi_boot ? "UEFI" : "Legacy BIOS")
@@ -83,7 +121,42 @@ int main(int argc, char** argv) {
             std::printf(")\n");
         }
         std::cout << "Sensors:     " << (snap ? snap->sensors.size() : 0) << " active sensors | "
-                  << st.inventory.devices.size() << " hardware devices | " << st.inventory.monitors.size() << " display(s)\n";
+                  << st.inventory.devices.size() << " hardware devices\n";
+    } else if (cmd == "watch") {
+        /* Simple classic live-refreshing terminal monitor for Linux/Windows servers & desktops */
+        while (true) {
+            coord.refresh_once();
+            st = coord.state_copy();
+            snap = coord.sensors().latest_snapshot();
+            std::cout << "\x1b[2J\x1b[H";
+            std::printf("IronSight v%s Live Monitor  |  %s (%s)  |  Ctrl+C to exit\n",
+                        IRONSIGHT_VERSION_STRING, st.motherboard.computer_name.c_str(), st.motherboard.os_name.c_str());
+            std::printf("-------------------------------------------------------------------------------\n");
+            std::printf("CPU:  %-42s  Load: %5.1f%%  Clock: %4.0f MHz",
+                        st.cpu.identity.brand, st.cpu.package_load_percent, st.cpu.effective_clock_mhz);
+            if (st.cpu.package_temp_valid) std::printf("  Temp: %.1f C", st.cpu.package_temp_c);
+            std::printf("\n");
+            std::printf("RAM:  %.1f / %.1f GB (%.1f%%)   Commit: %.1f%%   Pressure: %.0f%%\n",
+                        st.memory.used_physical_bytes / (1024.0 * 1024.0 * 1024.0),
+                        st.memory.total_physical_bytes / (1024.0 * 1024.0 * 1024.0),
+                        st.memory.load_percent, st.memory.commit_percent, st.memory.memory_pressure_score);
+            for (const auto& g : st.gpus) {
+                std::printf("GPU:  %-36s  Load: %3.0f%%  Temp: %4.1f C  Power: %5.1f W  VRAM: %llu/%llu MB\n",
+                            g.name.c_str(), g.gpu_util_percent, g.temp_c, g.power_w,
+                            (unsigned long long)g.dedicated_vram_used_mb, (unsigned long long)g.dedicated_vram_total_mb);
+            }
+            std::printf("DISK: Read %5.1f MB/s   Write %5.1f MB/s   |   NET: Down %5.2f Mbps   Up %5.2f Mbps\n",
+                        st.storage.total_read_mb_s, st.storage.total_write_mb_s,
+                        st.network.total_download_mbps, st.network.total_upload_mbps);
+            std::printf("\nTop Processes:\n%-28s %7s %7s %10s\n", "Name", "PID", "CPU %", "RSS (MB)");
+            for (size_t i = 0; i < std::min<size_t>(st.processes.size(), 8); ++i) {
+                const auto& p = st.processes[i];
+                std::printf("%-28.28s %7u %6.1f%% %10.1f\n",
+                            p.name.c_str(), p.pid, p.cpu_percent, p.working_set_bytes / (1024.0 * 1024.0));
+            }
+            std::fflush(stdout);
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
     } else if (cmd == "sensors" && snap) {
         std::printf("%-26s %-34s %10s %10s %10s %-6s %-14s %s\n",
                     "ID", "Sensor", "Current", "Min", "Max", "Unit", "Type", "Source");
@@ -120,9 +193,8 @@ int main(int argc, char** argv) {
             coord.refresh_once();
         }
         auto m = coord.sensors().metrics();
-        PROCESS_MEMORY_COUNTERS_EX pmc{};
-        pmc.cb = sizeof(pmc);
-        GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+        double ws_mb = 0.0, priv_mb = 0.0;
+        get_self_memory_mb(ws_mb, priv_mb);
         std::printf("=== IronSight Self-Instrumentation Profile ===\n");
         std::printf("Polls: %llu | Last: %.2f ms | Avg: %.2f ms | Max: %.2f ms | Faults: %llu\n",
                     (unsigned long long)m.total_polls,
@@ -130,10 +202,8 @@ int main(int argc, char** argv) {
                     m.avg_poll_duration_us / 1000.0,
                     m.max_poll_duration_us / 1000.0,
                     (unsigned long long)m.provider_fault_count);
-        std::printf("Working Set: %.1f MB | Private Bytes: %.1f MB | Active Sensors: %zu\n\n",
-                    pmc.WorkingSetSize / (1024.0 * 1024.0),
-                    pmc.PrivateUsage / (1024.0 * 1024.0),
-                    snap ? snap->sensors.size() : 0);
+        std::printf("Working Set / RSS: %.1f MB | Private / Data: %.1f MB | Active Sensors: %zu\n\n",
+                    ws_mb, priv_mb, snap ? snap->sensors.size() : 0);
         std::printf("%-16s %10s\n", "Provider", "Last (ms)");
         for (const auto& [name, us] : m.provider_last_us) {
             std::printf("%-16s %10.2f\n", name.c_str(), us / 1000.0);

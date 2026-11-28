@@ -9,9 +9,9 @@ extern "C" {
 #endif
 
 #define IRONSIGHT_VERSION_MAJOR 1
-#define IRONSIGHT_VERSION_MINOR 0
+#define IRONSIGHT_VERSION_MINOR 1
 #define IRONSIGHT_VERSION_PATCH 0
-#define IRONSIGHT_VERSION_STRING "1.0.0"
+#define IRONSIGHT_VERSION_STRING "1.1.0"
 #define IRONSIGHT_APP_NAME "IronSight"
 
 typedef enum IsStatus {

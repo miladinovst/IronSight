@@ -1,5 +1,12 @@
 #include "ironsight/plugin_api.h"
+
+#ifdef _WIN32
 #include <windows.h>
+#define IS_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#include <time.h>
+#define IS_PLUGIN_EXPORT __attribute__((visibility("default")))
+#endif
 
 static IsStatus sample_get_info(IsPluginInfo* out_info) {
     if (!out_info) return IS_ERR_INVALID_ARG;
@@ -7,7 +14,7 @@ static IsStatus sample_get_info(IsPluginInfo* out_info) {
     out_info->name = "IronSight Reference Sample Plugin";
     out_info->version = "1.0.0";
     out_info->author = "IronSight Contributors";
-    out_info->description = "Demonstrates the versioned C ABI v1 sensor provider interface using OS tick counter.";
+    out_info->description = "Demonstrates the versioned C ABI v1 sensor provider interface using OS monotonic clock.";
     return IS_OK;
 }
 
@@ -24,7 +31,13 @@ static IsStatus sample_poll(IsPluginPublishFn publish_fn, void* user_ctx) {
     s.category = IS_CAT_PLUGIN;
     s.unit = IS_UNIT_COUNT;
     s.measurement_type = IS_MEAS_MEASURED;
+#ifdef _WIN32
     s.value = (double)(GetTickCount64() / 60000ULL);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    s.value = (double)(ts.tv_sec / 60L);
+#endif
     s.valid = true;
     publish_fn(user_ctx, &s);
     return IS_OK;
@@ -32,7 +45,7 @@ static IsStatus sample_poll(IsPluginPublishFn publish_fn, void* user_ctx) {
 
 static void sample_shutdown(void) {}
 
-__declspec(dllexport) IsStatus ironsight_plugin_entry(uint32_t host_api_version, IsPluginExports* out_exports) {
+IS_PLUGIN_EXPORT IsStatus ironsight_plugin_entry(uint32_t host_api_version, IsPluginExports* out_exports) {
     if (host_api_version != IRONSIGHT_PLUGIN_API_VERSION || !out_exports) {
         return IS_ERR_UNSUPPORTED;
     }

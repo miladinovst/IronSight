@@ -3,8 +3,13 @@
 #include "ironsight/plugin_api.h"
 #include "platform/win_helpers.hpp"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
+using DynLibHandle = HMODULE;
+#else
+#include <dlfcn.h>
+using DynLibHandle = void*;
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -15,7 +20,7 @@ namespace ironsight {
 
 struct PluginEntry {
     LoadedPluginInfo info;
-    HMODULE module = nullptr;
+    DynLibHandle module = nullptr;
     IsPluginExports exports{};
 };
 
@@ -25,19 +30,16 @@ struct PluginManager::Impl {
 };
 
 PluginManager::PluginManager() : impl_(std::make_unique<Impl>()) {}
-
-PluginManager::~PluginManager() {
-    unload_all();
-}
+PluginManager::~PluginManager() { unload_all(); }
 
 bool PluginManager::load_approved_plugin(const std::string& dll_path, std::string& error_out) {
-    std::filesystem::path p(win::utf8_to_wide(dll_path));
+    std::filesystem::path p = win::to_fs_path(dll_path);
     if (!std::filesystem::exists(p)) {
         error_out = "Plugin file not found: " + dll_path;
         return false;
     }
 
-    /* Compute SHA-256 fingerprint using Windows CNG before loading */
+    /* Compute SHA-256 fingerprint before loading */
     std::ifstream f(p, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     uint8_t digest[32] = {};
@@ -46,35 +48,52 @@ bool PluginManager::load_approved_plugin(const std::string& dll_path, std::strin
         is_sha256_to_hex(digest, hex);
     }
 
-    HMODULE mod = LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+#ifdef _WIN32
+    DynLibHandle mod = LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!mod) {
         error_out = "LoadLibraryExW failed (error " + std::to_string(GetLastError()) + ")";
         return false;
     }
-
     auto entry_fn = reinterpret_cast<IsPluginEntryFn>(GetProcAddress(mod, "ironsight_plugin_entry"));
-    if (!entry_fn) {
+#else
+    DynLibHandle mod = dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!mod) {
+        error_out = std::string("dlopen failed: ") + (dlerror() ? dlerror() : "unknown");
+        return false;
+    }
+    auto entry_fn = reinterpret_cast<IsPluginEntryFn>(dlsym(mod, "ironsight_plugin_entry"));
+#endif
+
+    auto close_mod = [&]() {
+#ifdef _WIN32
         FreeLibrary(mod);
+#else
+        dlclose(mod);
+#endif
+    };
+
+    if (!entry_fn) {
+        close_mod();
         error_out = "Missing ironsight_plugin_entry C ABI export";
         return false;
     }
 
     IsPluginExports exp{};
     if (entry_fn(IRONSIGHT_PLUGIN_API_VERSION, &exp) != IS_OK || !exp.get_info || !exp.poll_sensors) {
-        FreeLibrary(mod);
+        close_mod();
         error_out = "Plugin rejected ABI version or returned incomplete export table";
         return false;
     }
 
     IsPluginInfo pinfo{};
     if (exp.get_info(&pinfo) != IS_OK || pinfo.api_version != IRONSIGHT_PLUGIN_API_VERSION) {
-        FreeLibrary(mod);
+        close_mod();
         error_out = "Plugin ABI version mismatch";
         return false;
     }
 
     if (exp.initialize && exp.initialize() != IS_OK) {
-        FreeLibrary(mod);
+        close_mod();
         error_out = "Plugin initialize() failed";
         return false;
     }
@@ -102,7 +121,13 @@ void PluginManager::unload_all() {
         if (e.exports.shutdown) {
             try { e.exports.shutdown(); } catch (...) {}
         }
-        if (e.module) FreeLibrary(e.module);
+        if (e.module) {
+#ifdef _WIN32
+            FreeLibrary(e.module);
+#else
+            dlclose(e.module);
+#endif
+        }
     }
     impl_->entries.clear();
 }

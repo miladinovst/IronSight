@@ -1,12 +1,19 @@
 #pragma once
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include <cstdint>
+#include <filesystem>
 #include <string>
-#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace ironsight::win {
 
+#ifdef _WIN32
 inline std::string wide_to_utf8(const wchar_t* wstr, int len = -1) {
     if (!wstr || (len == 0)) return {};
     int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, len, nullptr, 0, nullptr, nullptr);
@@ -31,13 +38,8 @@ inline std::wstring utf8_to_wide(const std::string& str) {
     return out;
 }
 
-inline std::string trim_copy(std::string s) {
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
-        s.pop_back();
-    }
-    size_t i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-    return s.substr(i);
+inline std::filesystem::path to_fs_path(const std::string& utf8) {
+    return std::filesystem::path(utf8_to_wide(utf8));
 }
 
 struct ScopedHandle {
@@ -59,6 +61,20 @@ struct ScopedHandle {
     bool valid() const { return h != INVALID_HANDLE_VALUE && h != nullptr; }
     HANDLE get() const { return h; }
 };
+#else
+inline std::filesystem::path to_fs_path(const std::string& utf8) {
+    return std::filesystem::path(utf8);
+}
+#endif
+
+inline std::string trim_copy(std::string s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.pop_back();
+    }
+    size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+    return s.substr(i);
+}
 
 inline uint32_t fnv1a_32(const std::string& s) {
     uint32_t h = 2166136261u;

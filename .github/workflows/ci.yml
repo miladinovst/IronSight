@@ -1,4 +1,4 @@
-name: Windows CI (MSVC C17 + C++23)
+name: Cross-Platform CI (Windows & Linux)
 
 on:
   push:
@@ -7,22 +7,46 @@ on:
     branches: [ main, master ]
 
 jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & Build (Linux ${{ matrix.compiler.cxx }})
+        env:
+          CC: ${{ matrix.compiler.cc }}
+          CXX: ${{ matrix.compiler.cxx }}
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - name: Run 10 Automated Verification Suites
+        run: ctest --test-dir build --output-on-failure
+      - name: Verify Linux Hardware Telemetry & Self-Profile
+        run: |
+          ./build/ironsight-cli version
+          ./build/ironsight-cli summary
+          ./build/ironsight-cli sensors
+          ./build/ironsight-cli profile
+          ./build/ironsight-cli diagnostics
+
   build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Configure & Build (MSVC Release)
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --parallel
-
       - name: Run 10 Automated Verification Suites
         run: ctest --test-dir build -C Release --output-on-failure
-
-      - name: Verify CLI Summary & Diagnostics
+      - name: Verify Windows Hardware Telemetry & Self-Profile
         shell: pwsh
         run: |
           .\build\Release\ironsight-cli.exe version
           .\build\Release\ironsight-cli.exe summary
+          .\build\Release\ironsight-cli.exe profile
           .\build\Release\ironsight-cli.exe diagnostics

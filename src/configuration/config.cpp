@@ -1,9 +1,15 @@
 #include "ironsight/engine.hpp"
 #include "platform/win_helpers.hpp"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
+#else
+#include <cstdlib>
+#endif
+
+#include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -11,6 +17,7 @@
 namespace ironsight {
 
 std::string AppConfig::default_data_dir() {
+#ifdef _WIN32
     wchar_t path[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
         std::filesystem::path dir = std::filesystem::path(path) / L"IronSight";
@@ -19,11 +26,24 @@ std::string AppConfig::default_data_dir() {
         return win::wide_to_utf8(dir.wstring());
     }
     return ".";
+#else
+    std::filesystem::path dir;
+    if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0]) {
+        dir = std::filesystem::path(xdg) / "ironsight";
+    } else if (const char* home = std::getenv("HOME"); home && home[0]) {
+        dir = std::filesystem::path(home) / ".local" / "share" / "ironsight";
+    } else {
+        dir = "/tmp/ironsight";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir.string();
+#endif
 }
 
 AppConfig AppConfig::load(const std::string& path) {
     AppConfig cfg;
-    std::ifstream f(std::filesystem::path(win::utf8_to_wide(path)));
+    std::ifstream f(win::to_fs_path(path));
     if (!f.is_open()) return cfg;
 
     std::string line;
@@ -59,7 +79,7 @@ AppConfig AppConfig::load(const std::string& path) {
 
 bool AppConfig::save(const std::string& path) const {
     std::error_code ec;
-    auto p = std::filesystem::path(win::utf8_to_wide(path));
+    auto p = win::to_fs_path(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
     std::ofstream f(p, std::ios::trunc);
     if (!f.is_open()) return false;

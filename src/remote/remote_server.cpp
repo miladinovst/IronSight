@@ -1,9 +1,32 @@
 #include "ironsight/engine.hpp"
 #include "ironsight/hw_lowlevel.h"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+using SocketFd = SOCKET;
+constexpr SocketFd kInvalidSock = INVALID_SOCKET;
+inline void close_sock(SocketFd s) { closesocket(s); }
+inline void set_sock_timeout(SocketFd s, int ms) {
+    DWORD t = static_cast<DWORD>(ms);
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&t), sizeof(t));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&t), sizeof(t));
+}
+#else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SocketFd = int;
+constexpr SocketFd kInvalidSock = -1;
+inline void close_sock(SocketFd s) { ::close(s); }
+inline void set_sock_timeout(SocketFd s, int ms) {
+    timeval tv{ms / 1000, (ms % 1000) * 1000};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -12,10 +35,7 @@
 namespace ironsight {
 
 RemoteMonitorServer::RemoteMonitorServer() = default;
-
-RemoteMonitorServer::~RemoteMonitorServer() {
-    stop();
-}
+RemoteMonitorServer::~RemoteMonitorServer() { stop(); }
 
 bool RemoteMonitorServer::start(
     const std::string& bind_addr, uint16_t port, const std::string& auth_token,
@@ -23,22 +43,26 @@ bool RemoteMonitorServer::start(
     std::function<std::string()> json_provider) {
     stop();
 
+#ifdef _WIN32
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         std::lock_guard<std::mutex> lk(mutex_);
         last_error_ = "WSAStartup failed";
         return false;
     }
+#endif
 
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) {
+    SocketFd s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == kInvalidSock) {
         std::lock_guard<std::mutex> lk(mutex_);
         last_error_ = "Failed to create TCP socket";
+#ifdef _WIN32
         WSACleanup();
+#endif
         return false;
     }
 
-    BOOL reuse = TRUE;
+    int reuse = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
 
     sockaddr_in addr{};
@@ -52,19 +76,22 @@ bool RemoteMonitorServer::start(
 
     /* Security invariant: refuse non-localhost bind without an auth token */
     if (safe_bind != "127.0.0.1" && auth_token.empty()) {
-        closesocket(s);
+        close_sock(s);
+#ifdef _WIN32
         WSACleanup();
+#endif
         std::lock_guard<std::mutex> lk(mutex_);
         last_error_ = "Refused: binding outside 127.0.0.1 requires an authentication token.";
         return false;
     }
 
     if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(s, 8) != 0) {
-        int err = WSAGetLastError();
-        closesocket(s);
+        close_sock(s);
+#ifdef _WIN32
         WSACleanup();
+#endif
         std::lock_guard<std::mutex> lk(mutex_);
-        last_error_ = "Bind/listen failed on " + safe_bind + ":" + std::to_string(port) + " (WSA " + std::to_string(err) + ")";
+        last_error_ = "Bind/listen failed on " + safe_bind + ":" + std::to_string(port);
         return false;
     }
 
@@ -86,14 +113,16 @@ bool RemoteMonitorServer::start(
 
 void RemoteMonitorServer::stop() {
     if (!running_.exchange(false)) return;
-    SOCKET s = static_cast<SOCKET>(listen_socket_);
-    if (s != INVALID_SOCKET) {
-        closesocket(s);
-        listen_socket_ = static_cast<uintptr_t>(INVALID_SOCKET);
+    SocketFd s = static_cast<SocketFd>(listen_socket_);
+    if (s != kInvalidSock) {
+        close_sock(s);
+        listen_socket_ = static_cast<uintptr_t>(kInvalidSock);
     }
     if (thread_ && thread_->joinable()) thread_->join();
     thread_.reset();
+#ifdef _WIN32
     WSACleanup();
+#endif
 }
 
 bool RemoteMonitorServer::is_running() const { return running_.load(); }
@@ -112,25 +141,23 @@ std::string RemoteMonitorServer::last_error() const {
 
 void RemoteMonitorServer::server_loop() {
     while (running_.load()) {
-        SOCKET ls = static_cast<SOCKET>(listen_socket_);
-        if (ls == INVALID_SOCKET) break;
+        SocketFd ls = static_cast<SocketFd>(listen_socket_);
+        if (ls == kInvalidSock) break;
 
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(ls, &rfds);
         timeval tv{0, 200000};
-        int ready = select(0, &rfds, nullptr, nullptr, &tv);
+        int ready = select(static_cast<int>(ls) + 1, &rfds, nullptr, nullptr, &tv);
         if (ready <= 0) continue;
 
-        SOCKET cs = accept(ls, nullptr, nullptr);
-        if (cs == INVALID_SOCKET) continue;
+        SocketFd cs = accept(ls, nullptr, nullptr);
+        if (cs == kInvalidSock) continue;
 
-        DWORD timeout_ms = 2000;
-        setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
-        setsockopt(cs, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+        set_sock_timeout(cs, 2000);
 
         char req_buf[4096] = {};
-        int n = recv(cs, req_buf, sizeof(req_buf) - 1, 0);
+        int n = static_cast<int>(recv(cs, req_buf, sizeof(req_buf) - 1, 0));
         if (n > 0) {
             requests_.fetch_add(1);
             std::string req(req_buf, static_cast<size_t>(n));
@@ -197,39 +224,43 @@ void RemoteMonitorServer::server_loop() {
             std::string wire = resp.str();
             send(cs, wire.data(), static_cast<int>(wire.size()), 0);
         }
-        closesocket(cs);
+        close_sock(cs);
     }
 }
 
 std::string RemoteMonitorServer::fetch_remote_metrics(const std::string& host, uint16_t port, const std::string& token, std::string& err_out) {
+#ifdef _WIN32
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         err_out = "WSAStartup failed";
         return {};
     }
+#endif
 
-    ADDRINFOA hints{};
+    addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    ADDRINFOA* res = nullptr;
+    addrinfo* res = nullptr;
     std::string port_s = std::to_string(port);
     if (getaddrinfo(host.c_str(), port_s.c_str(), &hints, &res) != 0 || !res) {
         err_out = "Could not resolve host " + host;
+#ifdef _WIN32
         WSACleanup();
+#endif
         return {};
     }
 
-    SOCKET s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (s == INVALID_SOCKET) {
+    SocketFd s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s == kInvalidSock) {
         freeaddrinfo(res);
+#ifdef _WIN32
         WSACleanup();
+#endif
         err_out = "Socket creation failed";
         return {};
     }
 
-    DWORD timeout = 2500;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    set_sock_timeout(s, 2500);
 
     std::string out;
     if (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0) {
@@ -241,7 +272,7 @@ std::string RemoteMonitorServer::fetch_remote_metrics(const std::string& host, u
         send(s, rs.data(), static_cast<int>(rs.size()), 0);
         char buf[4096];
         int n = 0;
-        while ((n = recv(s, buf, sizeof(buf), 0)) > 0) {
+        while ((n = static_cast<int>(recv(s, buf, sizeof(buf), 0))) > 0) {
             out.append(buf, static_cast<size_t>(n));
             if (out.size() > 512 * 1024) break;
         }
@@ -251,9 +282,11 @@ std::string RemoteMonitorServer::fetch_remote_metrics(const std::string& host, u
         err_out = "Connection failed to " + host + ":" + port_s;
     }
 
-    closesocket(s);
+    close_sock(s);
     freeaddrinfo(res);
+#ifdef _WIN32
     WSACleanup();
+#endif
     return out;
 }
 

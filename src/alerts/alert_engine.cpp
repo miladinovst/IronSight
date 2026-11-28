@@ -1,8 +1,9 @@
 #include "ironsight/engine.hpp"
 #include "ironsight/hw_lowlevel.h"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cstdio>
 
@@ -85,7 +86,9 @@ std::vector<AlertEvent> AlertEngine::evaluate(const SensorSnapshot& snapshot) {
                 history_.insert(history_.begin(), ev);
                 if (history_.size() > 100) history_.pop_back();
                 newly_fired.push_back(ev);
+#ifdef _WIN32
                 if (r.sound_enabled) MessageBeep(MB_ICONWARNING);
+#endif
             }
         } else if (cleared) {
             r.active = false;

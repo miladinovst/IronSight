@@ -150,10 +150,10 @@ MonitorCoordinator::~MonitorCoordinator() {
 }
 
 void MonitorCoordinator::initialize() {
-    std::string data_dir = AppConfig::default_data_dir();
-    config_ = AppConfig::load(data_dir + "\\config.ini");
+    std::filesystem::path data_dir = win::to_fs_path(AppConfig::default_data_dir());
+    config_ = AppConfig::load((data_dir / "config.ini").string());
     sensor_engine_.set_polling_interval_ms(config_.polling_interval_ms);
-    tsdb_.open(data_dir + "\\telemetry.ists", config_.tsdb_max_mb * 1024ULL * 1024ULL);
+    tsdb_.open((data_dir / "telemetry.ists").string(), config_.tsdb_max_mb * 1024ULL * 1024ULL);
 
     /* Query low-level SMBIOS & Security Posture once (static hardware metadata) */
     IsSmbiosInfo smbios{};
@@ -232,7 +232,7 @@ void MonitorCoordinator::shutdown() {
     benchmarks_.cancel();
     plugins_.unload_all();
     tsdb_.close();
-    config_.save(AppConfig::default_data_dir() + "\\config.ini");
+    config_.save((win::to_fs_path(AppConfig::default_data_dir()) / "config.ini").string());
 }
 
 void MonitorCoordinator::refresh_once() {

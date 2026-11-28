@@ -2,6 +2,15 @@
 
 All notable changes to IronSight are documented in this file.
 
+## [1.1.0] - 2026-11-28
+
+### Added
+- **Full Native Linux Support (`x86_64` & `ARM64`, Zero External Dependencies)**:
+  - C17 Linux low-level hardware & security layer (`src/platform/linux/hw_lowlevel_linux.c`): CPUID + sysfs cache/NUMA topology, `/sys/class/dmi/id` SMBIOS, UEFI/Secure Boot/TPM 2.0 detection, monotonic/wall clocks, IEEE CRC32, and FIPS 180-4 SHA-256.
+  - Real Linux telemetry providers (`src/platform/linux/providers_linux.cpp`): `/proc/stat` + `cpufreq` + `/sys/class/hwmon` (real CPU & chassis temperatures + fan RPMs without root!), dynamic `libnvidia-ml.so.1` + Linux DRM sysfs (`amdgpu`/`i915`/`xe`), `/proc/meminfo`, `/sys/block` + `/proc/diskstats` + `statvfs`, `/sys/class/power_supply` battery, `getifaddrs` + `/proc/net/dev` network, and `/proc/<pid>` process monitor.
+  - Cross-platform POSIX support for `.ists` binary TSDB, BSD-socket Prometheus/JSON server, `dlopen` C ABI v1 plugin loader (`libsample_plugin.so`), native CPU/Memory/Storage benchmarks, and `ironsight-cli watch` live terminal monitor.
+  - Linux `build.sh`, `installer/unix/install.sh`, `uninstall.sh`, `.deb` CPack packaging, and multi-OS GitHub Actions CI (`gcc` + `clang` on `ubuntu-latest` + MSVC on `windows-latest`) and Release workflows.
+
 ## [1.0.0] - 2026-11-28
 
 ### Added

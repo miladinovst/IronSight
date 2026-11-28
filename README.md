@@ -5,16 +5,16 @@
 <h1 align="center">IronSight</h1>
 
 <p align="center">
-  Ultra-lightweight, zero-dependency, native C17 / C++23 hardware monitor, diagnostics suite, and benchmarking engine for Windows.
+  Ultra-lightweight, zero-dependency, native C17 / C++23 hardware monitor, diagnostics suite, and benchmarking engine for Windows and Linux.
   <br/>
   <a href="https://miladinovst.github.io/IronSight/"><strong>Project Website</strong></a> &middot;
-  <a href="https://github.com/miladinovst/IronSight/releases/latest"><strong>Download v1.0.0</strong></a> &middot;
+  <a href="https://github.com/miladinovst/IronSight/releases/latest"><strong>Download v1.1.0</strong></a> &middot;
   <a href="https://github.com/miladinovst/IronSight/issues"><strong>Report Bug</strong></a>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/C17%20%2B%20C%2B%2B23-Native-2563EB?style=flat-square" alt="C17 + C++23"/>
-  <img src="https://img.shields.io/badge/UI-Classic%20Win32%20Native-0EA5E9?style=flat-square" alt="Classic Native Win32"/>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-18181B?style=flat-square" alt="Windows and Linux"/>
   <img src="https://img.shields.io/badge/Portable%20Binary-892%20KB-16A34A?style=flat-square" alt="892 KB Portable"/>
   <img src="https://img.shields.io/badge/Dependencies-Zero-10B981?style=flat-square" alt="Zero Dependencies"/>
   <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License"/>
@@ -98,7 +98,23 @@ Measured on **Windows 11 Pro 25H2 (Build 26200)**, **AMD Ryzen 9 5900X (12C/24T)
 
 ---
 
-## Build from Source
+### Linux (x86_64 & ARM64)
+1. **Tarball / `.deb` Release**: Download `IronSight-1.1.0-linux-x86_64.tar.gz` or `ironsight-1.1.0-Linux.deb` from GitHub Releases.
+2. **Build & Install from Source (GCC 12+ or Clang 15+)**:
+   ```bash
+   chmod +x build.sh installer/unix/install.sh installer/unix/uninstall.sh
+   ./build.sh
+   ./installer/unix/install.sh
+
+   # Live refreshing terminal dashboard (ideal for desktops, laptops & SSH servers)
+   ironsight-cli watch
+
+   # Cleanly uninstall
+   ./installer/unix/uninstall.sh
+   ```
+   > **Platform Note (iOS)**: Apple's iOS App Sandbox prohibits reading hardware temperatures, clocks, SMART/NVMe logs, SMBIOS, USB/PCIe inventories, and other running processes, so IronSight focuses on full native **Windows** and **Linux** support rather than shipping a crippled sandboxed stub.
+
+### Build from Source (Windows)
 
 ### Prerequisites
 - Windows 10/11 x64

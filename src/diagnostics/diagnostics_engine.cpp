@@ -2,9 +2,10 @@
 #include "ironsight/hw_lowlevel.h"
 #include "platform/win_helpers.hpp"
 
-#define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
 #include <winevt.h>
+#endif
 
 #include <cstdio>
 #include <vector>
@@ -14,6 +15,9 @@ namespace ironsight {
 DiagnosticsEngine::DiagnosticsEngine() = default;
 
 std::vector<EventLogHealthEntry> DiagnosticsEngine::scan_windows_event_logs() {
+#ifndef _WIN32
+    return {};
+#else
     uint64_t now_us = is_monotonic_time_us();
     if (last_event_scan_us_ > 0 && (now_us - last_event_scan_us_) < 60ULL * 1000000ULL) {
         return cached_events_;
@@ -85,6 +89,7 @@ std::vector<EventLogHealthEntry> DiagnosticsEngine::scan_windows_event_logs() {
     }
     FreeLibrary(hWevt);
     return cached_events_;
+#endif
 }
 
 std::vector<DiagnosticFinding> DiagnosticsEngine::evaluate(const FullSystemState& state, const SensorSnapshot& /*sensors*/) {
